@@ -170,7 +170,12 @@ def partition_dir(month: str) -> str:
 
 def read_manifest(month: str) -> dict | None:
     res = hdfs("-cat", f"{partition_dir(month)}/_manifest.json", check=False)
-    return json.loads(res.stdout) if res.returncode == 0 and res.stdout.strip() else None
+    if res.returncode != 0 or not res.stdout.strip():
+        return None
+    try:
+        return json.loads(res.stdout)
+    except json.JSONDecodeError:  # partition is being replaced at this moment
+        return None
 
 
 def ingest_month(month: str) -> dict:
@@ -240,7 +245,8 @@ class Handler(BaseHTTPRequestHandler):
             elif (month := self._month()):
                 try:
                     self._send(200, month_status(month))
-                except IngestError as exc:
+                except Exception as exc:  # never drop the connection without an answer
+                    log.exception("status check for %s failed", month)
                     self._send(502, {"error": str(exc)})
         else:
             self._send(404, {"error": "unknown route"})
@@ -256,6 +262,9 @@ class Handler(BaseHTTPRequestHandler):
             except IngestError as exc:
                 log.error("Ingestion of %s failed: %s", month, exc)
                 self._send(422, {"month": month, "status": "failed", "error": str(exc)})
+            except Exception as exc:  # unexpected error: answer with 500 so the caller retries
+                log.exception("Ingestion of %s failed unexpectedly", month)
+                self._send(500, {"month": month, "status": "failed", "error": str(exc)})
 
     def log_message(self, fmt: str, *args) -> None:
         log.info("%s %s", self.address_string(), fmt % args)

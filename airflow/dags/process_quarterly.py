@@ -45,8 +45,12 @@ def months_ready(data_interval_start=None, data_interval_end=None, **_) -> bool:
     month, end = data_interval_start.replace(day=1), data_interval_end
     while month < end:
         url = f"{INGEST_URL}/status?month={month.strftime('%Y-%m')}"
-        with urllib.request.urlopen(url, timeout=60) as response:
-            status = json.load(response)
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                status = json.load(response)
+        except (OSError, ValueError) as exc:  # service busy or restarting: try again later
+            print(f"ingestion service not reachable ({exc!r}); will check again")
+            return False
         if status["available_in_source"] and not status["ingested"]:
             print(f"waiting for {status['month']}")
             return False
