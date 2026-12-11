@@ -10,7 +10,11 @@ ENV JAVA_HOME=/opt/java/openjdk \
 
 USER root
 # JDBC driver used by Spark to load the features into PostgreSQL
-ADD --chmod=644 https://repo1.maven.org/maven2/org/postgresql/postgresql/42.7.4/postgresql-42.7.4.jar /opt/jars/postgresql.jar
+# (downloaded with curl: "ADD --chmod" can make the new folder unreadable)
+RUN mkdir -p /opt/jars \
+    && curl -fsSL -o /opt/jars/postgresql.jar \
+       https://repo1.maven.org/maven2/org/postgresql/postgresql/42.7.4/postgresql-42.7.4.jar \
+    && chmod 755 /opt/jars && chmod 644 /opt/jars/postgresql.jar
 USER airflow
 
 COPY requirements.txt /requirements.txt
