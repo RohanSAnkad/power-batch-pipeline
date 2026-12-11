@@ -1,0 +1,275 @@
+# Batch-processing data architecture for a quarterly machine learning application.
+# Infrastructure as Code: every component is an isolated container (microservice),
+# defined, configured and wired together in this one file.
+#
+#   docker compose up -d --build      start everything (first start: ~10-15 minutes)
+#   docker compose ps                 check the state of the services
+#   docker compose down               stop (data stays in the named volumes)
+#   docker compose down -v            stop and delete all data
+#
+# Only browser UIs and the serving database are published, and only on localhost.
+
+name: power-batch-pipeline
+
+x-restart: &restart
+  restart: unless-stopped
+
+x-hdfs: &hdfs
+  build: ./hdfs
+  image: power-pipeline/hdfs:3.4.1
+  env_file: ./hdfs/hadoop.env
+  networks: [pipeline]
+
+x-spark: &spark
+  image: spark:3.5.7-scala2.12-java17-python3-ubuntu
+  networks: [pipeline]
+
+x-airflow-common: &airflow-common
+  build: ./airflow
+  image: power-pipeline/airflow:3.3.2
+  user: "${AIRFLOW_UID:-50000}:0"
+  networks: [pipeline]
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${AIRFLOW_DB_PASSWORD}@airflow-db/airflow
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:-}
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__PARALLELISM: "8"
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET}
+    AIRFLOW__API_AUTH__JWT_ISSUER: power-pipeline
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    # used by the DAGs and the Spark jobs
+    INGEST_URL: http://ingest:8000
+    SERVING_DB_HOST: serving-db
+    SERVING_DB: ${SERVING_DB:-features}
+    ETL_WRITER_PASSWORD: ${ETL_WRITER_PASSWORD}
+    HADOOP_USER_NAME: ${HDFS_PIPELINE_USER:-pipeline}
+    PYSPARK_PYTHON: python3
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags:ro
+    - ./spark/jobs:/opt/airflow/spark_jobs:ro
+    - airflow-logs:/opt/airflow/logs
+
+services:
+  # ------------------------------------------------------------ storage: HDFS
+  namenode:
+    <<: [*hdfs, *restart]
+    hostname: namenode
+    command: ["hdfs", "namenode"]
+    environment:
+      ENSURE_NAMENODE_DIR: /hadoop-data/name
+    volumes:
+      - namenode-data:/hadoop-data
+    ports:
+      - "127.0.0.1:9870:9870"   # HDFS web UI
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9870/"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  datanode:
+    <<: [*hdfs, *restart]
+    command: ["hdfs", "datanode"]
+    volumes:
+      - datanode-data:/hadoop-data
+    depends_on:
+      namenode:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:9864/"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  # one-shot job: creates the data lake folders and restricts them to the pipeline user
+  hdfs-init:
+    <<: *hdfs
+    restart: "no"
+    environment:
+      PIPELINE_USER: ${HDFS_PIPELINE_USER:-pipeline}
+    command:
+      - bash
+      - -c
+      - |
+        set -e
+        hdfs dfsadmin -safemode wait
+        hdfs dfs -mkdir -p /datalake/raw /datalake/processed
+        hdfs dfs -chown -R "$${PIPELINE_USER}:$${PIPELINE_USER}" /datalake
+        hdfs dfs -chmod -R 750 /datalake
+        hdfs dfs -ls -R /datalake
+        echo "HDFS data lake ready"
+    depends_on:
+      namenode:
+        condition: service_healthy
+      datanode:
+        condition: service_healthy
+
+  # ------------------------------------------------------------ ingestion
+  ingest:
+    <<: *restart
+    build: ./ingest
+    image: power-pipeline/ingest:1.0
+    env_file: ./hdfs/hadoop.env
+    environment:
+      HADOOP_USER_NAME: ${HDFS_PIPELINE_USER:-pipeline}
+    volumes:
+      - ingest-data:/data
+    networks: [pipeline]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 60
+      start_period: 120s
+    depends_on:
+      hdfs-init:
+        condition: service_completed_successfully
+
+  # ------------------------------------------------------------ processing: Spark
+  spark-master:
+    <<: [*spark, *restart]
+    hostname: spark-master
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master"]
+    ports:
+      - "127.0.0.1:8081:8080"   # Spark master web UI
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/localhost/7077'"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+
+  spark-worker:
+    <<: [*spark, *restart]
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077"]
+    environment:
+      SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-2}
+      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-2g}
+      PYSPARK_PYTHON: python3
+    depends_on:
+      spark-master:
+        condition: service_healthy
+
+  # ------------------------------------------------------------ delivery: serving database
+  serving-db:
+    <<: *restart
+    image: postgres:16
+    environment:
+      POSTGRES_DB: ${SERVING_DB:-features}
+      POSTGRES_PASSWORD: ${SERVING_ADMIN_PASSWORD}
+      ETL_WRITER_PASSWORD: ${ETL_WRITER_PASSWORD}
+      ML_READER_PASSWORD: ${ML_READER_PASSWORD}
+    volumes:
+      - serving-db-data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:5433:5432"   # for the ML application (user ml_reader)
+    networks: [pipeline]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d $${POSTGRES_DB}"]
+      interval: 10s
+      retries: 10
+
+  # ------------------------------------------------------------ orchestration: Airflow
+  airflow-db:
+    <<: *restart
+    image: postgres:16
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD}
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow-db-data:/var/lib/postgresql/data
+    networks: [pipeline]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 10
+
+  airflow-init:
+    <<: *airflow-common
+    user: "0:0"
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -e
+        mkdir -p /opt/airflow/logs
+        chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/logs
+        /entrypoint airflow version
+    environment:
+      <<: *airflow-env
+      _AIRFLOW_DB_MIGRATE: "true"
+      _AIRFLOW_WWW_USER_CREATE: "true"
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_ADMIN_USER:-admin}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+
+  airflow-apiserver:
+    <<: [*airflow-common, *restart]
+    command: api-server
+    ports:
+      - "127.0.0.1:8080:8080"   # Airflow web UI
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-dag-processor:
+    <<: [*airflow-common, *restart]
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  # The scheduler also runs the tasks (LocalExecutor) and therefore the Spark drivers.
+  airflow-scheduler:
+    <<: [*airflow-common, *restart]
+    command: scheduler
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      airflow-apiserver:
+        condition: service_healthy
+      ingest:
+        condition: service_healthy
+      spark-master:
+        condition: service_healthy
+      serving-db:
+        condition: service_healthy
+
+networks:
+  pipeline:
+    name: power-pipeline
+
+volumes:
+  namenode-data:
+  datanode-data:
+  ingest-data:
+  serving-db-data:
+  airflow-db-data:
+  airflow-logs:

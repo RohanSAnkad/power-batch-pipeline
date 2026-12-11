@@ -1,0 +1,22 @@
+# secrets and local configuration
+.env
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# local data and logs (the pipeline keeps its data in Docker volumes)
+data/
+logs/
+spark-warehouse/
+metastore_db/
+derby.log
+
+# editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,2 @@
+# Spark client: must match the Spark version of the cluster (spark:3.5.7 image)
+pyspark==3.5.7

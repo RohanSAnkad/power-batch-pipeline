@@ -1,0 +1,4 @@
+# Shell scripts and config files must keep Linux line endings, also on Windows checkouts,
+# otherwise the containers cannot run them.
+* text=auto eol=lf
+*.png binary
