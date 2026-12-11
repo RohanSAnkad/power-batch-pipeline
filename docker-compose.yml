@@ -139,7 +139,7 @@ services:
     ports:
       - "127.0.0.1:8081:8080"   # Spark master web UI
     healthcheck:
-      test: ["CMD-SHELL", "bash -c '</dev/tcp/localhost/7077'"]
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/spark-master/7077'"]
       interval: 15s
       timeout: 5s
       retries: 10
