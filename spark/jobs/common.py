@@ -29,6 +29,8 @@ def spark_session(app_name: str) -> SparkSession:
         .config("spark.sql.sources.partitionOverwriteMode", "dynamic")
         # one quarter is ~130,000 rows: a few partitions are enough
         .config("spark.sql.shuffle.partitions", "16")
+        # one datanode on a laptop: keep one copy of each block
+        .config("spark.hadoop.dfs.replication", os.environ.get("HDFS_REPLICATION", "1"))
         .getOrCreate()
     )
 

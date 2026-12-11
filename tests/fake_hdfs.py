@@ -18,6 +18,8 @@ def local(p: str) -> Path:
 
 
 args = [a for a in sys.argv[1:] if a != "dfs"]
+while args and args[0] == "-D":  # generic options such as -D dfs.replication=1
+    args = args[2:]
 cmd, rest = args[0], [a for a in args[1:] if not a.startswith("-")]
 if cmd == "-mkdir":
     local(rest[0]).mkdir(parents=True, exist_ok=True)
@@ -34,6 +36,8 @@ elif cmd == "-cat":
     if not p.exists():
         print(f"cat: {rest[0]}: No such file or directory", file=sys.stderr)
         sys.exit(1)
+    # like the real client, print a log line before the content
+    sys.stdout.write("WARN NativeCodeLoader: Unable to load native-hadoop library\n")
     sys.stdout.write(p.read_text())
 else:
     sys.exit(f"unsupported: {cmd}")

@@ -45,6 +45,7 @@ LANDING_DIR = DATA_DIR / "landing"
 RAW_ROOT = os.environ.get("RAW_ROOT", "/datalake/raw/household_power")
 HDFS_CMD = os.environ.get("HDFS_CMD", "hdfs")
 PORT = int(os.environ.get("PORT", "8000"))
+REPLICATION = os.environ.get("HDFS_REPLICATION", "1")  # one datanode on a laptop
 
 EXPECTED_HEADER = [
     "Date", "Time", "Global_active_power", "Global_reactive_power", "Voltage",
@@ -170,10 +171,13 @@ def partition_dir(month: str) -> str:
 
 def read_manifest(month: str) -> dict | None:
     res = hdfs("-cat", f"{partition_dir(month)}/_manifest.json", check=False)
-    if res.returncode != 0 or not res.stdout.strip():
+    # The Hadoop client may print log lines (e.g. a NativeCodeLoader warning) before
+    # the file content, so the JSON starts at the first "{".
+    start = res.stdout.find("{")
+    if res.returncode != 0 or start < 0:
         return None
     try:
-        return json.loads(res.stdout)
+        return json.loads(res.stdout[start:])
     except json.JSONDecodeError:  # partition is being replaced at this moment
         return None
 
@@ -199,7 +203,7 @@ def ingest_month(month: str) -> dict:
     # therefore the steps are kept to a minimum.
     hdfs("-rm", "-r", "-f", "-skipTrash", tmp, check=False)
     hdfs("-mkdir", "-p", tmp)
-    hdfs("-put", "-f", str(delivery), str(manifest_file), tmp)
+    hdfs("-D", f"dfs.replication={REPLICATION}", "-put", "-f", str(delivery), str(manifest_file), tmp)
     with _hdfs_lock:
         hdfs("-rm", "-r", "-f", "-skipTrash", target, check=False)
         hdfs("-mv", tmp, target)
