@@ -32,14 +32,16 @@ def main() -> int:
     start, end = transforms.first_day(args.start), transforms.first_day(args.end)
     spark = common.spark_session(f"aggregate-{quarter}")
 
-    months = transforms.month_range(args.start, args.end)
-    paths = common.existing_paths(spark, [common.partition_path(args.processed_root, m) for m in months])
-    if not paths:
-        print(f"No processed data for {quarter}; nothing to do.")
+    if not common.existing_paths(spark, [args.processed_root]):
+        print(f"No processed data yet; nothing to do for {quarter}.")
         return 0
 
+    # Spark writes the partitions as year=2007/month=7 (integers). Filtering on the
+    # partition columns lets Spark read only the three months of this quarter.
+    months = [int(m.replace("-", "")) for m in transforms.month_range(args.start, args.end)]
     cleaned = (
-        spark.read.option("basePath", args.processed_root).parquet(*paths)
+        spark.read.parquet(args.processed_root)
+        .where((F.col("year") * 100 + F.col("month")).isin(months))
         .where((F.col("ts") >= F.lit(start)) & (F.col("ts") < F.lit(end)))
     )
     hourly = transforms.hourly_features(cleaned, quarter).select(*HOURLY_COLUMNS).cache()

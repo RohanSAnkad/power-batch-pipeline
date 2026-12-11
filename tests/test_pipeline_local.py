@@ -13,7 +13,7 @@ from pyspark.sql import functions as F
 from test_ingest import FAKE_HDFS
 
 
-def test_quarter_end_to_end(tmp_path, source_file, spark, monkeypatch):
+def test_quarter_end_to_end(tmp_path, source_file, spark, monkeypatch, capsys):
     monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("FAKE_HDFS_ROOT", str(tmp_path / "hdfs"))
     monkeypatch.setenv("HDFS_CMD", str(FAKE_HDFS))
@@ -38,6 +38,11 @@ def test_quarter_end_to_end(tmp_path, source_file, spark, monkeypatch):
         monkeypatch.setattr(sys, "argv", [job.__name__ + ".py", *args])
         monkeypatch.setattr(spark, "stop", lambda: None)  # keep the shared test session
         assert job.main() == 0
+
+    out = capsys.readouterr().out
+    assert "2007-Q1: " in out and " hourly rows, " in out
+    hourly = int(out.split("2007-Q1: ")[-1].split(" hourly rows")[0])
+    assert hourly == 3 * 3 * 24  # three days in each of the three months
 
     processed = spark.read.parquet(processed_root)
     assert processed.select("year", "month").distinct().count() == 3
