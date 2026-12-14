@@ -193,3 +193,27 @@ service with HDFS replaced by a small stub (`tests/fake_hdfs.py`).
 | `ingest` stays unhealthy | `docker compose logs ingest`; if the download failed, copy the file in: `docker compose cp household_power_consumption.txt ingest:/data/source/` and `docker compose restart ingest` |
 | Airflow shows no DAGs | wait one minute, then `docker compose logs airflow-dag-processor` |
 | start completely from scratch | `docker compose down -v` and `docker compose up -d --build` |
+
+
+## Results of a complete run
+
+Run on a MacBook Air M3 (8 GB RAM, Docker Desktop, `SPARK_WORKER_MEMORY=1g`):
+
+| Check | Result |
+|---|---|
+| Monthly ingest runs | 48 of 48 successful |
+| Quarterly processing runs | 17 of 17 successful (about 25 s per quarter) |
+| Raw rows in HDFS | 2,075,259 (131 MB) |
+| Rows with missing values removed | 25,979 (1.25 %) |
+| Out-of-range values / duplicates | 0 / 0 |
+| Processed Parquet in HDFS | 33 MB, partitioned by year/month |
+| Feature rows in PostgreSQL | 34,168 hourly, 1,433 daily (2006-12-16 to 2010-11-26) |
+| CI (GitHub Actions) | tests, image build and end-to-end run successful |
+
+![Airflow ingest_monthly](docs/results/airflow_ingest_monthly.png)
+![Airflow process_quarterly](docs/results/airflow_process_quarterly.png)
+![Spark UI](docs/results/spark_ui.png)
+![HDFS listing](docs/results/hdfs_listing.png)
+![HDFS access denied for anonymous user](docs/results/hdfs_access_denied.png)
+![check_results.sh output](docs/results/check_results.png)
+![GitHub Actions](docs/results/github_actions.png)
